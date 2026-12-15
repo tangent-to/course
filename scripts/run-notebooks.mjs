@@ -30,12 +30,15 @@ const __ctx = new Proxy(function () {}, { get: (_, k) => (k === 'measureText' ? 
 __dom.window.HTMLCanvasElement.prototype.getContext = () => __ctx;
 // The notebooks load the course's own files from jsDelivr, which serves the
 // published repository; here they come from the working copy, so a check
-// runs against the files as they are now.
+// runs against the files as they are now. That also hid a file that wasn't
+// online at all, so each address served here is checked on jsDelivr at the end.
 const __local = 'https://cdn.jsdelivr.net/gh/tangent-to/course@';
 const __fetch = globalThis.fetch;
+const __served = new Set();
 globalThis.fetch = async (url, ...rest) => {
   const href = String(url);
   if (!href.startsWith(__local)) return __fetch(url, ...rest);
+  __served.add(href);
   const { readFile } = await import('node:fs/promises');
   const path = href.slice(__local.length).split('/').slice(1).join('/');
   return new Response(await readFile(new URL('../' + path, import.meta.url)));
@@ -101,6 +104,12 @@ function build(name, source) {
     return `__cell = ${i + 1};\ntry {\n${code}\n} catch (e) { __failed.push([${label}, e]); }`;
   });
   const tail = `
+for (const url of __served) {
+  try {
+    const response = await __fetch(url, { method: 'HEAD' });
+    if (!response.ok) console.log('  OFFLINE ' + response.status + ' ' + url + ' (read here from the working copy; readers get an error)');
+  } catch {} // no network: nothing to say
+}
 for (const [label, e] of __failed) console.log('  FAIL ' + label + '\\n       ' + String(e?.message ?? e).split('\\n')[0]);
 console.log('  ' + (${body.length} - __failed.length) + '/${body.length} code cells ran');
 process.exit(__failed.length ? 1 : 0);
@@ -119,7 +128,7 @@ for (const name of readdirSync(join(root, 'notebooks')).filter((f) => f.endsWith
   for (const p of problems) console.log('  PIN  ' + p);
   const run = spawnSync(process.execPath, [file], { cwd: root, encoding: 'utf8', timeout: 600_000 });
   // Cells print what they like; keep only this script's own lines.
-  const lines = (run.stdout || '').split('\n').filter((l) => /^  (FAIL|     |\d+\/|= cell)/.test(l));
+  const lines = (run.stdout || '').split('\n').filter((l) => /^  (FAIL|OFFLINE|     |\d+\/|= cell)/.test(l));
   console.log(lines.join('\n') || `  did not finish: ${(run.stderr || run.error?.message || '').trim().split('\n').slice(0, 4).join('\n  ')}`);
   if (run.status !== 0 || problems.length) bad += 1;
 }
